@@ -1,0 +1,8 @@
+app:
+  name: mysql-schema-diff
+  env: development
+  port: 8080
+database:
+  host: localhost
+  port: 5432
+  name: mysql-schema-diff_db
