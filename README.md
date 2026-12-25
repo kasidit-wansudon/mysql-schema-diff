@@ -88,6 +88,7 @@ A list of differences is the easy half. MySQL refuses many of them when they are
 - Tables may refer to each other in a circle. New tables are created without foreign keys, dropped ones lose theirs first.
 - A `VIRTUAL` column cannot become `STORED` or plain. It is dropped and added within one `ALTER TABLE`.
 - A new default character set does not touch existing columns. Columns are compared by the collation they really have.
+- MySQL 8.4 and newer keep an old foreign key that points to columns without a unique key, but refuse to add one. The migration switches that check off for its own session, so such a key can be dropped and come back.
 - InnoDB builds one full-text index at a time, so each gets its own statement. An index that only turns visible or invisible needs `ALTER INDEX`: MySQL silently ignores dropping and adding it.
 
 All other changes to a table are one `ALTER TABLE`. When columns were reordered, only the fewest that have to move are moved.
@@ -110,7 +111,7 @@ MySQL commits every DDL statement by itself, so there is no rollback. If one fai
 - A renamed table or column looks like one dropped and one added. Look at the output before you allow data loss.
 - `.sql` files must come from `mysqldump` (or `SHOW CREATE TABLE`). Hand-written DDL is rejected; load it into a server and compare with that.
 - The SRID of a column with a spatial index cannot be changed; drop the index first.
-- Tested with MySQL 9.6. The parser has tests for the output of 5.7 and 8.0, but no such server was run. MariaDB prints several things differently and is not supported.
+- Run against real servers of MySQL 8.4.13 and 9.6.0: all tests, migrations from one version to the other in both directions, and the commands above on 8.4 with the two schemas from `examples/`. For 5.7 and 8.0 there are only parser tests on their output; no such server was run. MariaDB prints several things differently and is not supported.
 - `ALTER TABLE` can lock or rebuild large tables. This tool does not do online schema changes.
 
 ## Tests
@@ -120,6 +121,9 @@ go test ./...
 
 # also against a server; creates and drops databases named schema_diff_test_*
 MYSQL_TEST_DSN='root@tcp(127.0.0.1:3306)/' go test ./...
+
+# with a second server, for example of another version, also from one to the other
+MYSQL_TEST_DSN='root@tcp(127.0.0.1:3306)/' MYSQL_TEST_DSN_2='root@tcp(127.0.0.1:3307)/' go test ./...
 ```
 
 The server tests migrate between pairs of schemas chosen for the refusals above and between randomly generated ones, then compare what `information_schema` says about both.

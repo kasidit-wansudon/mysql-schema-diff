@@ -21,7 +21,12 @@ type Statement struct {
 // SessionSQL prepares the connection that runs the migration. Strict mode turns
 // "too long" and "out of range" into errors where MySQL would cut the value;
 // NO_AUTO_VALUE_ON_ZERO keeps a row with id 0 when a table is rebuilt.
-const SessionSQL = "SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'"
+//
+// MySQL 8.4 keeps the foreign keys that point to columns without a unique key,
+// but unless told otherwise it refuses to add one, so a key that has to be
+// dropped while its column changes would never return.
+const SessionSQL = "SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'" +
+	" /*!80400 , SESSION restrict_fk_on_non_standard_key = OFF */"
 
 // Statements returns the migration in an order MySQL accepts:
 //

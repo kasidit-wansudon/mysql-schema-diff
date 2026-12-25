@@ -20,9 +20,14 @@ import (
 // returns a function that makes empty databases and one that builds their DSN.
 func server(t *testing.T) (*sql.DB, func(name string, ddl ...string) string) {
 	t.Helper()
-	dsn := os.Getenv("MYSQL_TEST_DSN")
+	return serverAt(t, "MYSQL_TEST_DSN")
+}
+
+func serverAt(t *testing.T, variable string) (*sql.DB, func(name string, ddl ...string) string) {
+	t.Helper()
+	dsn := os.Getenv(variable)
 	if dsn == "" {
-		t.Skip("MYSQL_TEST_DSN is not set")
+		t.Skip(variable + " is not set")
 	}
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -60,6 +65,13 @@ func schemaDiff(t *testing.T, args ...string) (code int, stdout, stderr string) 
 	return code, out.String(), errs.String()
 }
 
+// Before 8.4 this changes nothing, and nothing needs to change.
+const allowLooseKeys = "SET @x = 1 /*!80400 , SESSION restrict_fk_on_non_standard_key = OFF */"
+
+const unusual = "CREATE TABLE `odd``na;me` (`a``,(` int DEFAULT '5' COMMENT 'q\\\\''r\\n;', e enum('a','it''s','x)') INVISIBLE, d datetime(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), " +
+	"j json DEFAULT (json_object('a;',1)), b bit(3) DEFAULT b'101', bi binary(3) DEFAULT 'ab', p point NOT NULL SRID 4326, z int(5) zerofill, v varchar(10) DEFAULT 'it''s\\\\n', ts timestamp NULL, ts2 timestamp NOT NULL, " +
+	"KEY fn ((lower(v))), SPATIAL KEY sp (p), UNIQUE KEY u (v(3) DESC) COMMENT 'c' INVISIBLE, FULLTEXT KEY ft (v), CONSTRAINT ch CHECK (`a``,(` <> 5 AND v <> 'it''s') NOT ENFORCED)"
+
 // TestApplyConverges takes pairs of schemas, each pair picked for one way MySQL
 // refuses a naive migration, and checks that nothing is left after --apply.
 func TestApplyConverges(t *testing.T) {
@@ -88,6 +100,12 @@ func TestApplyConverges(t *testing.T) {
 				"CREATE TABLE q (code varchar(30) COLLATE utf8mb4_bin PRIMARY KEY)", "CREATE TABLE d (code varchar(30) COLLATE utf8mb4_bin, CONSTRAINT f2 FOREIGN KEY (code) REFERENCES q (code))"},
 			[]string{"CREATE TABLE p (code varchar(30) PRIMARY KEY)", "CREATE TABLE c (code varchar(90), CONSTRAINT f1 FOREIGN KEY (code) REFERENCES p (code))",
 				"CREATE TABLE q (code varchar(30) PRIMARY KEY)", "CREATE TABLE d (code varchar(30), CONSTRAINT f2 FOREIGN KEY (code) REFERENCES q (code))"},
+		},
+		"foreign keys to columns without a unique key, one new and one whose type changes": {
+			[]string{allowLooseKeys, "CREATE TABLE p (id int PRIMARY KEY, a bigint, b int, KEY (a), UNIQUE KEY (b, id))",
+				"CREATE TABLE c (a bigint, b int, CONSTRAINT f1 FOREIGN KEY (a) REFERENCES p (a), CONSTRAINT f2 FOREIGN KEY (b) REFERENCES p (b))"},
+			[]string{allowLooseKeys, "CREATE TABLE p (id int PRIMARY KEY, a int, b int, KEY (a), UNIQUE KEY (b, id))",
+				"CREATE TABLE c (a int, b int, KEY (b), CONSTRAINT f1 FOREIGN KEY (a) REFERENCES p (a))"},
 		},
 		"new tables that refer to each other": {
 			[]string{"CREATE TABLE a (id int PRIMARY KEY, b_id int, KEY(b_id))", "CREATE TABLE b (id int PRIMARY KEY, a_id int, KEY(a_id), CONSTRAINT b_a FOREIGN KEY (a_id) REFERENCES a(id))",
@@ -132,9 +150,7 @@ func TestApplyConverges(t *testing.T) {
 			[]string{"CREATE TABLE a (s text, t text, FULLTEXT KEY st (s, t))"},
 		},
 		"everything unusual at once": {
-			[]string{"CREATE TABLE `odd``na;me` (`a``,(` int DEFAULT '5' COMMENT 'q\\\\''r\\n;', e enum('a','it''s','x)') INVISIBLE, d datetime(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), " +
-				"j json DEFAULT (json_object('a;',1)), b bit(3) DEFAULT b'101', bi binary(3) DEFAULT 'ab', p point NOT NULL SRID 4326, z int(5) zerofill, v varchar(10) DEFAULT 'it''s\\\\n', ts timestamp NULL, ts2 timestamp NOT NULL, " +
-				"KEY fn ((lower(v))), SPATIAL KEY sp (p), UNIQUE KEY u (v(3) DESC) COMMENT 'c' INVISIBLE, FULLTEXT KEY ft (v), CONSTRAINT ch CHECK (`a``,(` <> 5 AND v <> 'it''s') NOT ENFORCED)"},
+			[]string{unusual},
 			[]string{"CREATE TABLE `odd``na;me` (`a``,(` int)"},
 		},
 	} {
@@ -166,6 +182,28 @@ func TestRandomSchemasConverge(t *testing.T) {
 		}
 		if want, have := catalogue(t, db, "from"), catalogue(t, db, "to"); want != have {
 			t.Fatalf("seed %d: want\n%s\nhave\n%s\nplan:\n%s", seed, want, have, plan)
+		}
+	}
+}
+
+// TestTwoServers migrates from one server to another, which may be of another
+// version, and in the other direction.
+func TestTwoServers(t *testing.T) {
+	db1, database1 := serverAt(t, "MYSQL_TEST_DSN")
+	db2, database2 := serverAt(t, "MYSQL_TEST_DSN_2")
+	for seed := range uint64(40) {
+		r := rand.New(rand.NewPCG(seed, 11))
+		a, b := randomSchema(r), randomSchema(r)
+		a, b = append(a, unusual), append(b, "CREATE TABLE `odd``na;me` (`a``,(` int)")
+		from, to, fromDB, toDB := database1("from", a...), database2("to", b...), db1, db2
+		if seed%2 == 1 {
+			from, to, fromDB, toDB = database2("from", a...), database1("to", b...), db2, db1
+		}
+		if code, _, stderr := schemaDiff(t, "--from", from, "--to", to, "--apply", "--allow-data-loss"); code != 0 {
+			t.Fatalf("seed %d: exit %d\n%s", seed, code, stderr)
+		}
+		if want, have := catalogue(t, fromDB, "from"), catalogue(t, toDB, "to"); want != have {
+			t.Fatalf("seed %d: want\n%s\nhave\n%s", seed, want, have)
 		}
 	}
 }
