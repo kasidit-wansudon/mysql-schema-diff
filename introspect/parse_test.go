@@ -153,6 +153,8 @@ func TestDumpFile(t *testing.T) {
 	for name, bad := range map[string]string{
 		"no tables":     "SELECT 1;",
 		"two databases": "CREATE TABLE `a` (`id` int);\nUSE x;\nCREATE TABLE `a` (`id` int);\n",
+		"by hand":       "CREATE TABLE `a` (`id` int);\ncreate table b (id int);\n",
+		"if not exists": "CREATE TABLE `a` (`id` int);\nCREATE TABLE IF NOT EXISTS `b` (`id` int);\n",
 		"cut off":       "CREATE TABLE `a` (`id` int COMMENT 'half",
 	} {
 		if _, err := load(bad); err == nil {

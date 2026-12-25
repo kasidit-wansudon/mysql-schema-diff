@@ -41,11 +41,17 @@ func TestRealDifferencesAreNotSwallowed(t *testing.T) {
 	for name, pair := range map[string][2]string{
 		"string in a check":     {"`a` int, CONSTRAINT `c` CHECK ((`a` <> 'X'))", "`a` int, CONSTRAINT `c` CHECK ((`a` <> 'x'))"},
 		"string in an index":    {"`a` int, KEY `k` ((replace(`a`,'X','')))", "`a` int, KEY `k` ((replace(`a`,'x','')))"},
+		"strings with a _":      {"`a` varchar(9) DEFAULT '_a'", "`a` varchar(9) DEFAULT '_b'"},
+		"_ after a quote":       {"`a` int, CONSTRAINT `c` CHECK ((`a` <> _latin1'it\\'s ''_x'))", "`a` int, CONSTRAINT `c` CHECK ((`a` <> _latin1'it\\'s ''_y'))"},
+		"_binary":               {"`a` int, CONSTRAINT `c` CHECK ((`a` <> _binary'x'))", "`a` int, CONSTRAINT `c` CHECK ((`a` <> _utf8mb4'x'))"},
 		"identifier like a set": {"`a` int DEFAULT (f(_x'a'))", "`a` int DEFAULT (f(_x'b'))"},
 		"unique":                {"`a` int, UNIQUE KEY `k` (`a`)", "`a` int, KEY `k` (`a`)"},
 		"index direction":       {"`a` int, KEY `k` (`a` DESC)", "`a` int, KEY `k` (`a`)"},
-		"case of a comment":     {"`a` int COMMENT 'A'", "`a` int COMMENT 'a'"},
-		"case of a column":      {"`A` int", "`a` int"},
+		"ON UPDATE of a key": {"`a` int, CONSTRAINT `f` FOREIGN KEY (`a`) REFERENCES `p` (`id`) ON UPDATE CASCADE",
+			"`a` int, CONSTRAINT `f` FOREIGN KEY (`a`) REFERENCES `p` (`id`)"},
+		"tinyint(1)":        {"`a` tinyint(1)", "`a` tinyint"},
+		"case of a comment": {"`a` int COMMENT 'A'", "`a` int COMMENT 'a'"},
+		"case of a column":  {"`A` int", "`a` int"},
 	} {
 		if compare(t, pair[0], pair[1]).Empty() {
 			t.Errorf("%s: reported as equal", name)
@@ -102,6 +108,9 @@ func TestLoss(t *testing.T) {
 		{"decimal(10,2)", "decimal(12,2)", false},
 		{"decimal(10,2)", "decimal(10,4)", true}, // two digits less in front
 		{"decimal(10,2)", "decimal(10,1)", true}, // rounds without an error
+		{"decimal(10,2)", "decimal(12,2) unsigned", true},
+		{"varbinary(300)", "blob", false},
+		{"varbinary(300)", "tinyblob", true},
 		{"datetime(3)", "datetime", true},
 		{"datetime", "date", true},
 		{"datetime", "timestamp", true},
@@ -112,12 +121,18 @@ func TestLoss(t *testing.T) {
 		{"varchar(5)", "varchar(5) CHARACTER SET latin1", true},
 		{"int NOT NULL", "int", false},
 		{"int", "int GENERATED ALWAYS AS (1) STORED", true},
-		{"int GENERATED ALWAYS AS (1) VIRTUAL", "tinyint", false},
+		{"int GENERATED ALWAYS AS (1) VIRTUAL", "tinyint", true},
+		{"int GENERATED ALWAYS AS (1) VIRTUAL", "tinyint GENERATED ALWAYS AS (1) STORED", false},
+		{"int GENERATED ALWAYS AS (1) STORED", "int", false},
 	} {
 		d := compare(t, "`a` "+tc.want, "`a` "+tc.have)
 		if got := len(d.Losses()) > 0; got != tc.loses {
 			t.Errorf("%s → %s: loses data = %v, want %v", tc.have, tc.want, got, tc.loses)
 		}
+	}
+	memory := &introspect.Table{Name: "t", Options: []introspect.Option{{Name: "ENGINE", Value: "MEMORY"}}}
+	if len(Compare(&introspect.Schema{Tables: []*introspect.Table{memory}}, &introspect.Schema{Tables: []*introspect.Table{{Name: "t"}}}).Losses()) != 1 {
+		t.Error("a table in memory is empty after a restart")
 	}
 	if len(compare(t, "`a` int", "`a` int, `b` int").Losses()) != 1 {
 		t.Error("a dropped column is a loss")

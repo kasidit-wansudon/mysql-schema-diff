@@ -132,11 +132,20 @@ func (s *Source) showCreate(ctx context.Context) ([]string, error) {
 	return ddl, nil
 }
 
-var createLine = regexp.MustCompile("(?m)^CREATE TABLE `")
+var (
+	createLine = regexp.MustCompile("(?m)^CREATE TABLE `")
+	otherForm  = regexp.MustCompile("(?mi)^CREATE[ \t]+TABLE[ \t]+[^\n]*")
+)
 
 // createStatements picks the CREATE TABLE statements out of a dump. Only the
 // start of a line counts, so triggers, view placeholders and data are skipped.
 func createStatements(dump string) ([]string, error) {
+	// Skipping such a table would look as if it had been dropped.
+	for _, line := range otherForm.FindAllString(dump, -1) {
+		if !createLine.MatchString(line) {
+			return nil, fmt.Errorf("%.60q is not in the form mysqldump writes: load the file into a MySQL server and compare with that", line)
+		}
+	}
 	var out []string
 	for {
 		at := createLine.FindStringIndex(dump)

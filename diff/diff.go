@@ -115,13 +115,22 @@ func compareNamed[T any](want, have []T, name func(T) string, same func(a, b T) 
 	return out
 }
 
-// introducer is the _utf8mb4 in _utf8mb4'text'. MySQL prints the character set
-// of the connection that happened to create the expression, which is no
-// difference anybody asked about.
-var introducer = regexp.MustCompile(`\b_[a-z0-9]+'`)
+// quoted finds strings, with the introducer in front as in _utf8mb4'text', and
+// quoted names. Whole strings, because '_a' holds no introducer.
+var quoted = regexp.MustCompile("(?s)(?:\\b_[a-z0-9]+)?'(?:[^'\\\\]|\\\\.|'')*'|`(?:[^`]|``)*`")
 
-func sameExpr(a, b string) bool {
-	return a == b || introducer.ReplaceAllString(a, "'") == introducer.ReplaceAllString(b, "'")
+// sameExpr ignores introducers: MySQL prints the character set of the connection
+// that happened to create the expression, which is no difference anybody asked
+// about. _binary'text' compares in another way and does count.
+func sameExpr(a, b string) bool { return a == b || plainStrings(a) == plainStrings(b) }
+
+func plainStrings(expr string) string {
+	return quoted.ReplaceAllStringFunc(expr, func(s string) string {
+		if s[0] != '_' || strings.HasPrefix(s, "_binary'") {
+			return s
+		}
+		return s[strings.IndexByte(s, '\''):]
+	})
 }
 
 // sameParts ignores the case of plain column lists, because a renamed column

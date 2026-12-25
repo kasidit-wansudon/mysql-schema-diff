@@ -16,7 +16,12 @@ import (
 // DATETIME raises no error in MySQL, not even in strict mode.
 func (c ColumnChange) Loss() string {
 	switch {
-	case c.Have == nil || c.Have.Virtual():
+	case c.Have == nil:
+		return ""
+	case c.Have.Virtual():
+		if c.Want != nil && c.Want.Generated == "" {
+			return fmt.Sprintf("column %s is no longer generated, its values are not kept", c.Have.Name)
+		}
 		return ""
 	case c.Want == nil:
 		return "drops column " + c.Have.Name
