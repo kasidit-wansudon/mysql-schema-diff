@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -122,6 +123,14 @@ func TestApplyConverges(t *testing.T) {
 			[]string{"CREATE TABLE a (x int) COMMENT='it''s' ENGINE=InnoDB", "CREATE TABLE b (x int) ENGINE=InnoDB"},
 			[]string{"CREATE TABLE a (x int) ENGINE=MyISAM", "CREATE TABLE b (x int) COMMENT='old' ROW_FORMAT=DYNAMIC STATS_PERSISTENT=1"},
 		},
+		"indexes that differ only in what MySQL does not see": {
+			[]string{"CREATE TABLE a (x int, y int, z int, t text, KEY kx (x) INVISIBLE, KEY ky (y), KEY kz (z) COMMENT 'c' INVISIBLE, FULLTEXT KEY ft (t) WITH PARSER ngram, FULLTEXT KEY fx (t) INVISIBLE)"},
+			[]string{"CREATE TABLE a (x int, y int, z int, t text, KEY kx (x), KEY ky (y) INVISIBLE, KEY kz (z), FULLTEXT KEY ft (t), FULLTEXT KEY fx (t))"},
+		},
+		"two new full-text indexes": {
+			[]string{"CREATE TABLE a (s text, t text, FULLTEXT KEY fs (s), FULLTEXT KEY ft (t))"},
+			[]string{"CREATE TABLE a (s text, t text, FULLTEXT KEY st (s, t))"},
+		},
 		"everything unusual at once": {
 			[]string{"CREATE TABLE `odd``na;me` (`a``,(` int DEFAULT '5' COMMENT 'q\\\\''r\\n;', e enum('a','it''s','x)') INVISIBLE, d datetime(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), " +
 				"j json DEFAULT (json_object('a;',1)), b bit(3) DEFAULT b'101', bi binary(3) DEFAULT 'ab', p point NOT NULL SRID 4326, z int(5) zerofill, v varchar(10) DEFAULT 'it''s\\\\n', ts timestamp NULL, ts2 timestamp NOT NULL, " +
@@ -169,7 +178,7 @@ func catalogue(t *testing.T, db *sql.DB, side string) string {
 		`SELECT table_name, engine, table_collation, table_comment FROM tables WHERE table_schema = ? ORDER BY 1`,
 		`SELECT table_name, ordinal_position, column_name, column_type, collation_name, is_nullable, column_default, extra, generation_expression, column_comment
 		   FROM columns WHERE table_schema = ? ORDER BY 1, 2`,
-		`SELECT table_name, index_name, seq_in_index, non_unique, column_name, sub_part, collation, index_type FROM statistics WHERE table_schema = ? ORDER BY 1, 2, 3`,
+		`SELECT table_name, index_name, seq_in_index, non_unique, column_name, sub_part, collation, index_type, is_visible FROM statistics WHERE table_schema = ? ORDER BY 1, 2, 3`,
 		`SELECT table_name, constraint_name, referenced_table_name, IF(delete_rule = 'RESTRICT', 'NO ACTION', delete_rule) FROM referential_constraints WHERE constraint_schema = ? ORDER BY 1, 2`,
 		`SELECT constraint_name, check_clause FROM check_constraints WHERE constraint_schema = ? ORDER BY 1`,
 	} {
@@ -229,7 +238,7 @@ func randomSchema(r *rand.Rand) []string {
 		for i := range r.IntN(3) {
 			if len(indexable) > 1 {
 				r.Shuffle(len(indexable), func(i, j int) { indexable[i], indexable[j] = indexable[j], indexable[i] })
-				lines = append(lines, fmt.Sprintf("%s k%d (%s)", []string{"KEY", "UNIQUE KEY"}[r.IntN(2)], i, strings.Join(indexable[:1+r.IntN(2)], ",")))
+				lines = append(lines, fmt.Sprintf("%s k%d (%s)%s", []string{"KEY", "UNIQUE KEY"}[r.IntN(2)], i, strings.Join(indexable[:1+r.IntN(2)], ","), []string{"", " INVISIBLE"}[r.IntN(2)]))
 			}
 		}
 		if r.IntN(2) == 0 {
@@ -309,6 +318,30 @@ func TestServerModeDoesNotMatter(t *testing.T) {
 	ansi := dsn + "?sql_mode=%27ANSI_QUOTES%27"
 	if code, out, stderr := schemaDiff(t, "--from", dsn, "--to", ansi, "--ci"); code != 0 {
 		t.Errorf("exit %d: %s%s", code, out, stderr)
+	}
+}
+
+// The server goes on with a statement whose client has left, so the message must
+// not say that it had no effect, and nobody else may start before it is done.
+func TestInterruptedApply(t *testing.T) {
+	db, database := server(t)
+	from, to := database("from", "CREATE TABLE a (id int, b int)"), database("to", "CREATE TABLE a (id int)")
+	reader, err := db.BeginTx(t.Context(), nil) // its lock makes the ALTER TABLE wait
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback()
+	if _, err := reader.Exec("SELECT * FROM schema_diff_test_to.a"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, interrupt := context.WithTimeout(t.Context(), time.Second)
+	defer interrupt()
+	var out, errs bytes.Buffer
+	if code := run(ctx, []string{"--from", from, "--to", to, "--apply"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "the server may still finish it") {
+		t.Errorf("exit %d: %s", code, errs.String())
+	}
+	if code, _, stderr := schemaDiff(t, "--from", from, "--to", to, "--apply"); code != 2 || !strings.Contains(stderr, "another schema-diff") {
+		t.Errorf("a second run while the first statement waits: exit %d: %s", code, stderr)
 	}
 }
 

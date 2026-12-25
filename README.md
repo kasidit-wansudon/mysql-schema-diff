@@ -88,6 +88,7 @@ A list of differences is the easy half. MySQL refuses many of them when they are
 - Tables may refer to each other in a circle. New tables are created without foreign keys, dropped ones lose theirs first.
 - A `VIRTUAL` column cannot become `STORED` or plain. It is dropped and added within one `ALTER TABLE`.
 - A new default character set does not touch existing columns. Columns are compared by the collation they really have.
+- InnoDB builds one full-text index at a time, so each gets its own statement. An index that only turns visible or invisible needs `ALTER INDEX`: MySQL silently ignores dropping and adding it.
 
 All other changes to a table are one `ALTER TABLE`. When columns were reordered, only the fewest that have to move are moved.
 
@@ -95,7 +96,7 @@ Definitions come from `SHOW CREATE TABLE`, so expression defaults, prefix and fu
 
 ## What `--apply` guards against
 
-- It stops before the first statement if the migration would drop a table or a column, or change a type to one that is not known to hold every old value. MySQL rounds a `DECIMAL` and cuts the time off a `DATETIME` without an error. `--allow-data-loss` switches this off.
+- It stops before the first statement if the migration would drop a table or a column that stores data, make a computed column a plain one without its values, or change a type to one that is not known to hold every old value. MySQL rounds a `DECIMAL` and cuts the time off a `DATETIME` without an error. `--allow-data-loss` switches this off.
 - It runs in strict mode: a value that does not fit is an error instead of being cut.
 - A lock on the target database keeps a second `--apply` out.
 - Afterwards both schemas are read again. Any difference left is an error.
@@ -107,7 +108,8 @@ MySQL commits every DDL statement by itself, so there is no rollback. If one fai
 - Not compared: views, triggers, procedures, events, users, rows.
 - Partitioning is part of new tables. On existing tables a difference is reported but not migrated.
 - A renamed table or column looks like one dropped and one added. Look at the output before you allow data loss.
-- `.sql` files must come from `mysqldump` (or `SHOW CREATE TABLE`). Hand-written DDL with inline keys is rejected; load it into a server and compare with that.
+- `.sql` files must come from `mysqldump` (or `SHOW CREATE TABLE`). Hand-written DDL is rejected; load it into a server and compare with that.
+- The SRID of a column with a spatial index cannot be changed; drop the index first.
 - Tested with MySQL 9.6. The parser has tests for the output of 5.7 and 8.0, but no such server was run. MariaDB prints several things differently and is not supported.
 - `ALTER TABLE` can lock or rebuild large tables. This tool does not do online schema changes.
 

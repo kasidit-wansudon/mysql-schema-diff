@@ -178,6 +178,9 @@ func applyAll(ctx context.Context, target *introspect.Source, statements []gener
 	}
 	for i, s := range statements {
 		if _, err := target.Conn().ExecContext(ctx, s.SQL); err != nil {
+			if ctx.Err() != nil { // the server does not notice that we left
+				err = errors.New("interrupted, the server may still finish it")
+			}
 			return fmt.Errorf("statement %d of %d failed, the %d before it are in effect: %w\n%s", i+1, len(statements), i, err, s.SQL)
 		}
 		fmt.Fprintf(progress, "[%d/%d] %.70q\n", i+1, len(statements), s.Title)

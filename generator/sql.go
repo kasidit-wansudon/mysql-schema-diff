@@ -28,7 +28,7 @@ const SessionSQL = "SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_Z
 //  1. foreign keys and checks that go away, change, or sit on a column whose
 //     type changes; without this MySQL refuses the later steps
 //  2. new tables, without foreign keys
-//  3. one ALTER TABLE per changed table
+//  3. one ALTER TABLE per changed table, and one per new full-text index
 //  4. dropped tables, as late as possible
 //  5. foreign keys, now that every table and index exists
 func Statements(d *diff.Diff) []Statement {
@@ -60,8 +60,19 @@ func Statements(d *diff.Diff) []Statement {
 				add = append(add, "ADD "+k.Want.Definition())
 			}
 		}
-		drops = appendAlter(drops, "MODIFIED TABLE: "+name+" (constraints that go or change)", name, drop)
+		for _, ix := range c.Indexes {
+			// Within one ALTER TABLE MySQL would keep the old index and its parser.
+			if ix.Have != nil && ix.Have.Kind == fullText {
+				drop = append(drop, dropIndex(*ix.Have))
+			}
+		}
+		drops = appendAlter(drops, "MODIFIED TABLE: "+name+" (what has to go first)", name, drop)
 		alters = appendAlter(alters, "MODIFIED TABLE: "+name, name, tableClauses(c))
+		for _, ix := range c.Indexes {
+			if ix.Want != nil && ix.Want.Kind == fullText { // InnoDB builds only one at a time
+				alters = appendAlter(alters, "FULLTEXT INDEX: "+name, name, []string{"ADD " + ix.Want.Definition()})
+			}
+		}
 		links = appendAlter(links, "FOREIGN KEYS: "+name, name, add)
 	}
 	for _, r := range rebuilt {
@@ -181,10 +192,14 @@ func tableClauses(c *diff.TableChange) []string {
 		}
 	}
 	for _, ix := range c.Indexes {
-		if ix.Have != nil {
+		if sql, ok := switchIndex(ix); ok {
+			add = append(add, sql)
+			continue
+		}
+		if ix.Have != nil && ix.Have.Kind != fullText {
 			drop = append(drop, dropIndex(*ix.Have))
 		}
-		if ix.Want != nil {
+		if ix.Want != nil && ix.Want.Kind != fullText {
 			add = append(add, "ADD "+ix.Want.Definition())
 		}
 	}
@@ -202,6 +217,28 @@ func tableClauses(c *diff.TableChange) []string {
 		add = append(add, "DEFAULT CHARACTER SET "+c.Want.Charset+" COLLATE "+c.Want.Collation)
 	}
 	return slices.Concat(drop, change, add)
+}
+
+const (
+	invisible = "/*!80000 INVISIBLE */"
+	fullText  = "FULLTEXT KEY" // dropped before and added after the ALTER TABLE for the rest
+)
+
+// switchIndex handles an index that only becomes visible or invisible. MySQL
+// takes a DROP and ADD of the same columns for no change and does nothing.
+func switchIndex(ix diff.Change[introspect.Index]) (string, bool) {
+	if ix.Want == nil || ix.Have == nil {
+		return "", false
+	}
+	want, have := *ix.Want, *ix.Have
+	bare := func(extra string) string { return strings.TrimSpace(strings.Replace(extra, invisible, "", 1)) }
+	if want.Kind == fullText || want.Kind != have.Kind || want.Parts != have.Parts || bare(want.Extra) != bare(have.Extra) {
+		return "", false
+	}
+	if strings.Contains(want.Extra, invisible) {
+		return "ALTER INDEX " + introspect.Quote(have.Name) + " INVISIBLE", true
+	}
+	return "ALTER INDEX " + introspect.Quote(have.Name) + " VISIBLE", true
 }
 
 func dropIndex(ix introspect.Index) string {
