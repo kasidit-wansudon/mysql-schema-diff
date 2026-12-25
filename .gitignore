@@ -1,10 +1,6 @@
-# Go binaries
+/schema-diff
 /bin/
-*.exe
 *.test
 *.out
-# Env
 .env
-config/local.yaml
-# Vendor
-/vendor/
+!go.sum
